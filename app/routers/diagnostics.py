@@ -1,5 +1,5 @@
 """Online pre-diagnostic (instant health score + price estimate)."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -7,6 +7,7 @@ from app import schemas
 from app.database import get_db
 from app.models import DiagnosticRequest, FaultCode, Product, Symptom, VehicleModel
 from app.services.diagnostic_engine import CATEGORIES_BY_VERDICT, evaluate
+from app.services.lead_alerts import alert_manager
 from app.utils import make_reference
 
 router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
@@ -31,7 +32,7 @@ def _with_products(db: Session, d: DiagnosticRequest) -> schemas.DiagnosticOut:
 
 
 @router.post("", response_model=schemas.DiagnosticOut, status_code=201)
-def run_diagnostic(payload: schemas.DiagnosticIn, db: Session = Depends(get_db)):
+def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     model = db.get(VehicleModel, payload.vehicle_model_id) if payload.vehicle_model_id else None
     if payload.vehicle_model_id and not model:
         raise HTTPException(404, "Modèle introuvable")
@@ -64,7 +65,25 @@ def run_diagnostic(payload: schemas.DiagnosticIn, db: Session = Depends(get_db))
     db.add(d)
     db.commit()
     db.refresh(d)
+    if d.phone or d.email:
+        background_tasks.add_task(alert_manager, f"Nouveau diagnostic {d.reference}", _alert_fields(d, model))
     return _with_products(db, d)
+
+
+def _alert_fields(d: DiagnosticRequest, model: VehicleModel | None) -> dict:
+    return {
+        "Référence": d.reference,
+        "Nom": d.customer_name,
+        "Téléphone": d.phone,
+        "E-mail": d.email,
+        "Ville": d.city,
+        "Véhicule": f"{model.brand.name} {model.name}" if model and getattr(model, "brand", None) else (model.name if model else ""),
+        "Année": d.vehicle_year,
+        "Kilométrage": d.mileage_km,
+        "Codes défaut": ", ".join(d.fault_codes or []),
+        "Verdict": d.verdict,
+        "Estimation": f"{d.estimate_min} – {d.estimate_max} €" if d.estimate_min is not None else "",
+    }
 
 
 @router.get("/{reference}", response_model=schemas.DiagnosticOut)
@@ -76,7 +95,7 @@ def get_diagnostic(reference: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{reference}/contact", response_model=schemas.DiagnosticOut)
-def attach_contact(reference: str, payload: schemas.DiagnosticContactIn, db: Session = Depends(get_db)):
+def attach_contact(reference: str, payload: schemas.DiagnosticContactIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """The visitor saw the result and asks to be called back / book the free workshop diagnostic."""
     d = db.scalar(select(DiagnosticRequest).where(DiagnosticRequest.reference == reference))
     if not d:
@@ -85,4 +104,6 @@ def attach_contact(reference: str, payload: schemas.DiagnosticContactIn, db: Ses
     d.status = "new"
     db.commit()
     db.refresh(d)
+    model = db.get(VehicleModel, d.vehicle_model_id) if d.vehicle_model_id else None
+    background_tasks.add_task(alert_manager, f"Demande de rappel – diagnostic {d.reference}", _alert_fields(d, model))
     return _with_products(db, d)
