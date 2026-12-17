@@ -1,14 +1,14 @@
 """Public shop: battery products and orders."""
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import schemas
 from app.database import get_db
 from app.models import Order, OrderItem, Product, VehicleModel, product_compatibility
-from app.utils import make_reference
+from app.services.lead_alerts import alert_manager
 
 router = APIRouter(prefix="/api", tags=["shop"])
 
@@ -49,7 +49,7 @@ def product_detail(slug: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders", response_model=schemas.OrderOut, status_code=201)
-def create_order(payload: schemas.OrderIn, db: Session = Depends(get_db)):
+def create_order(payload: schemas.OrderIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     ids = [i.product_id for i in payload.items]
     products = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(ids))).all()}
 
@@ -77,6 +77,18 @@ def create_order(payload: schemas.OrderIn, db: Session = Depends(get_db)):
     db.add(order)
     db.commit()
     db.refresh(order)
+    background_tasks.add_task(alert_manager, f"Nouvelle commande {order.reference}", {
+        "Référence": order.reference,
+        "Client": order.customer_name,
+        "Téléphone": order.phone,
+        "E-mail": order.email,
+        "Adresse": f"{order.address}, {order.postal_code} {order.city}",
+        "Produits": ", ".join(f"{i.quantity} × {i.product_name}" for i in order.items),
+        "Livraison": order.delivery_method,
+        "Paiement": order.payment_method,
+        "Total": f"{order.total} €",
+        "Notes": order.notes,
+    })
     return order
 
 
