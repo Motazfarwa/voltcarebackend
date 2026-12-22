@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session, selectinload
 from app import schemas
 from app.database import get_db
 from app.models import Order, OrderItem, Product, VehicleModel, product_compatibility
+from app.services import crm
 from app.services.lead_alerts import alert_manager
+from app.sites import current_site
+from app.utils import make_reference
 
 router = APIRouter(prefix="/api", tags=["shop"])
 
@@ -49,12 +52,14 @@ def product_detail(slug: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders", response_model=schemas.OrderOut, status_code=201)
-def create_order(payload: schemas.OrderIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def create_order(payload: schemas.OrderIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
+                 site: str = Depends(current_site)):
     ids = [i.product_id for i in payload.items]
     products = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(ids))).all()}
 
     order = Order(
         reference=make_reference("CMD"),
+        site=site,
         **payload.model_dump(exclude={"items"}),
     )
     subtotal = Decimal("0")
@@ -75,6 +80,10 @@ def create_order(payload: schemas.OrderIn, background_tasks: BackgroundTasks, db
     order.installation_fee = INSTALLATION_FEE if payload.delivery_method == "installation" else Decimal("0")
     order.total = subtotal + order.installation_fee
     db.add(order)
+    db.flush()
+    lead = crm.upsert_lead(db, name=payload.customer_name, email=payload.email, phone=payload.phone, city=payload.city,
+                           source="boutique", value=float(order.total), commit=False, site=site)
+    crm.add_event(db, lead, "order", f"Commande {order.reference}", crm.fmt_eur(order.total), "order", order.id)
     db.commit()
     db.refresh(order)
     background_tasks.add_task(alert_manager, f"Nouvelle commande {order.reference}", {
