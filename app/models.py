@@ -43,6 +43,7 @@ class Brand(Base):
     name: Mapped[str] = mapped_column(String(100), unique=True)
     slug: Mapped[str] = mapped_column(String(120), unique=True, index=True)
     logo_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     models: Mapped[list["VehicleModel"]] = relationship(back_populates="brand", cascade="all, delete-orphan")
 
@@ -70,6 +71,7 @@ class VehicleModel(Base):
     battery_voltage: Mapped[int] = mapped_column(Integer, default=0)
     battery_chemistry: Mapped[str] = mapped_column(String(50), default="Li-ion")
     image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     brand: Mapped[Brand] = relationship(back_populates="models")
     products: Mapped[list["Product"]] = relationship(secondary=product_compatibility, back_populates="compatible_models")
@@ -144,6 +146,8 @@ class Order(Base):
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
     reference: Mapped[str] = mapped_column(String(30), unique=True, index=True)
     customer_name: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(255))
@@ -182,6 +186,8 @@ class DiagnosticRequest(Base):
     __tablename__ = "diagnostic_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
     reference: Mapped[str] = mapped_column(String(30), unique=True, index=True)
     vehicle_model_id: Mapped[int | None] = mapped_column(ForeignKey("vehicle_models.id"), nullable=True)
     vehicle_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -209,6 +215,8 @@ class ContactRequest(Base):
     __tablename__ = "contact_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
     name: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(255))
     phone: Mapped[str] = mapped_column(String(50))
@@ -223,17 +231,26 @@ class ContactRequest(Base):
 
 # ---------------------------------------------------------------- AI calls
 class CallSession(Base):
-    """One phone call (Twilio) or one web conversation with the AI agent."""
+    """One phone call (customer <-> employee, recorded) or one web chat with the AI assistant."""
 
     __tablename__ = "call_sessions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
     call_sid: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     channel: Mapped[str] = mapped_column(String(10), default="phone")  # phone | web
     from_number: Mapped[str] = mapped_column(String(50), default="")
     to_number: Mapped[str] = mapped_column(String(50), default="")
-    # in_progress | completed | transferred | failed
+    # in_progress | completed | voicemail | missed | failed
     status: Mapped[str] = mapped_column(String(30), default="in_progress")
+    answered: Mapped[bool] = mapped_column(Boolean, default=False)
+    employee_number: Mapped[str] = mapped_column(String(50), default="")
+    # none | pending | done | failed  (speech-to-text of the recording)
+    transcript_status: Mapped[str] = mapped_column(String(20), default="none")
+    transcript_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recording_sid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recording_channels: Mapped[int] = mapped_column(Integer, default=0)
     turns: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -251,8 +268,9 @@ class CallMessage(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     call_id: Mapped[int] = mapped_column(ForeignKey("call_sessions.id", ondelete="CASCADE"), index=True)
-    role: Mapped[str] = mapped_column(String(10))  # caller | agent
+    role: Mapped[str] = mapped_column(String(10))  # caller | employee | agent (web assistant)
     content: Mapped[str] = mapped_column(Text)
+    offset_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)  # position in the recording
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     call: Mapped[CallSession] = relationship(back_populates="messages")
@@ -275,6 +293,12 @@ class CallReport(Base):
     vehicle: Mapped[str] = mapped_column(String(255), default="")
     symptoms: Mapped[list] = mapped_column(JSON, default=list)
     action_items: Mapped[list] = mapped_column(JSON, default=list)
+    # rdv_pris | devis_a_envoyer | a_rappeler | vente | information_donnee | perdu | message_vocal | appel_manque
+    outcome: Mapped[str] = mapped_column(String(40), default="")
+    commitments: Mapped[list] = mapped_column(JSON, default=list)  # promises made by the employee
+    employee_score: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0..100 quality of the handling
+    employee_strengths: Mapped[list] = mapped_column(JSON, default=list)
+    employee_improvements: Mapped[list] = mapped_column(JSON, default=list)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
     email_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     email_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -282,3 +306,150 @@ class CallReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     call: Mapped[CallSession] = relationship(back_populates="report")
+
+    @property
+    def alerts(self) -> list[str]:
+        """What the manager must not miss, derived from the analysis (shown in the email and the dashboard)."""
+        out = []
+        if self.outcome == "appel_manque":
+            out.append("Appel manqué : rappeler le client")
+        if self.caller_intent == "devis" or self.outcome == "devis_a_envoyer":
+            out.append("Devis demandé")
+        if self.sentiment == "negative" or self.caller_intent == "reclamation":
+            out.append("Client mécontent")
+        if self.urgency == "high":
+            out.append("Urgent")
+        if self.outcome == "a_rappeler":
+            out.append("Rappel promis au client")
+        return out
+
+
+# ---------------------------------------------------------------- CRM / back office
+class Lead(Base):
+    """A prospect or customer, whatever channel they came from."""
+
+    __tablename__ = "leads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    email: Mapped[str] = mapped_column(String(255), default="", index=True)
+    phone: Mapped[str] = mapped_column(String(50), default="", index=True)
+    city: Mapped[str] = mapped_column(String(120), default="")
+    vehicle: Mapped[str] = mapped_column(String(255), default="")
+    # site_diagnostic | contact | appel | chat | boutique | google_ads | recommandation | autre
+    source: Mapped[str] = mapped_column(String(40), default="autre")
+    # nouveau | contacte | devis_envoye | gagne | perdu
+    status: Mapped[str] = mapped_column(String(30), default="nouveau", index=True)
+    value_estimate: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    events: Mapped[list["LeadEvent"]] = relationship(back_populates="lead", cascade="all, delete-orphan",
+                                                      order_by="LeadEvent.created_at.desc()")
+
+
+class LeadEvent(Base):
+    """Timeline entry on a lead (created, call, quote sent, email, note, status change...)."""
+
+    __tablename__ = "lead_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), index=True)
+    # created | call | missed_call | email_out | email_in | quote_sent | quote_accepted | invoice | payment
+    # appointment | diagnostic | order | chat | note | status
+    kind: Mapped[str] = mapped_column(String(30))
+    title: Mapped[str] = mapped_column(String(255))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    ref_type: Mapped[str] = mapped_column(String(30), default="")  # call | document | appointment | diagnostic | order
+    ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    lead: Mapped[Lead] = relationship(back_populates="events")
+
+
+class Document(Base):
+    """A quote (devis) or an invoice (facture)."""
+
+    __tablename__ = "documents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # which website the customer came through (voltcare | hybervolt | bsdepower)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
+    kind: Mapped[str] = mapped_column(String(10), index=True)  # devis | facture
+    number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("leads.id", ondelete="SET NULL"), nullable=True, index=True)
+    quote_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    client_name: Mapped[str] = mapped_column(String(255))
+    client_email: Mapped[str] = mapped_column(String(255), default="")
+    client_phone: Mapped[str] = mapped_column(String(50), default="")
+    client_address: Mapped[str] = mapped_column(String(500), default="")
+    vehicle: Mapped[str] = mapped_column(String(255), default="")
+    lines: Mapped[list] = mapped_column(JSON, default=list)  # [{label, qty, unit_price, vat}]
+    subtotal: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
+    vat_total: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
+    total: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
+    # devis: brouillon | envoye | accepte | refuse      facture: brouillon | envoye | payee
+    status: Mapped[str] = mapped_column(String(20), default="brouillon", index=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Appointment(Base):
+    __tablename__ = "appointments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("leads.id", ondelete="SET NULL"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(30), default="diagnostic")  # diagnostic | reparation | pose | rappel | autre
+    start: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    location: Mapped[str] = mapped_column(String(255), default="Atelier")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class MailMessage(Base):
+    """Emails exchanged with customers (sent from the back office, or received)."""
+
+    __tablename__ = "mail_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site: Mapped[str] = mapped_column(String(30), default="voltcare", server_default="voltcare", index=True)
+    direction: Mapped[str] = mapped_column(String(3))  # in | out
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("leads.id", ondelete="SET NULL"), nullable=True, index=True)
+    from_addr: Mapped[str] = mapped_column(String(255))
+    to_addr: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(500))
+    body_html: Mapped[str] = mapped_column(Text, default="")
+    body_text: Mapped[str] = mapped_column(Text, default="")
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Expense(Base):
+    __tablename__ = "expenses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # "" = shared by all websites (rent, salaries…); a slug = cost of that website only
+    site: Mapped[str] = mapped_column(String(30), default="", server_default="", index=True)
+    label: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(50), default="pieces")  # pieces | loyer | salaires | marketing | outillage | autre
+    amount: Mapped[float] = mapped_column(Numeric(10, 2))
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class CompanySetting(Base):
+    __tablename__ = "company_settings"
+
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
