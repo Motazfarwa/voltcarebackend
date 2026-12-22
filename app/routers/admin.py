@@ -17,7 +17,7 @@ from app.models import (
     VehicleModel,
 )
 from app.security import require_admin
-from app.services.call_analyzer import analyze_call, email_report
+from app.services.call_analyzer import analyze_call, email_report, transcribe_call
 from app.utils import slugify
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -38,6 +38,9 @@ def stats(db: Session = Depends(get_db)):
         reports_emailed=db.scalar(select(func.count(CallReport.id)).where(CallReport.email_sent)),
         avg_lead_score=round(float(db.scalar(select(func.avg(CallReport.lead_score))) or 0), 1),
         hot_leads=db.scalar(select(func.count(CallReport.id)).where(CallReport.lead_score >= 70)),
+        missed_calls=db.scalar(select(func.count(CallSession.id)).where(CallSession.status.in_(["missed", "voicemail"]))),
+        avg_employee_score=(lambda v: round(float(v), 1) if v is not None else None)(
+            db.scalar(select(func.avg(CallReport.employee_score)).where(CallReport.employee_score.is_not(None)))),
         diagnostics_total=db.scalar(select(func.count(DiagnosticRequest.id))),
         contacts_new=db.scalar(select(func.count(ContactRequest.id)).where(ContactRequest.status == "new")),
         orders_total=db.scalar(select(func.count(Order.id))),
@@ -48,8 +51,10 @@ def stats(db: Session = Depends(get_db)):
 
 # ------------------------------------------------------------------ calls
 @router.get("/calls", response_model=list[schemas.CallListOut])
-def list_calls(channel: str | None = None, min_score: int | None = None, db: Session = Depends(get_db)):
+def list_calls(channel: str | None = None, min_score: int | None = None, site: str | None = None, db: Session = Depends(get_db)):
     stmt = select(CallSession).options(selectinload(CallSession.report)).order_by(CallSession.started_at.desc())
+    if site:
+        stmt = stmt.where(CallSession.site == site)
     if channel:
         stmt = stmt.where(CallSession.channel == channel)
     if min_score is not None:
@@ -70,16 +75,47 @@ def call_detail(call_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/calls/{call_id}/reprocess", response_model=schemas.CallDetailOut)
-def reprocess_call(call_id: int, resend_email: bool = True, db: Session = Depends(get_db)):
-    """Re-run the AI analysis and (re)send the report to the manager."""
+def reprocess_call(call_id: int, resend_email: bool = True, transcribe: bool = False, db: Session = Depends(get_db)):
+    """Re-run the AI analysis (optionally re-transcribe the recording) and (re)send the report."""
     call = db.get(CallSession, call_id)
     if not call:
         raise HTTPException(404, "Appel introuvable")
+    if transcribe and call.recording_url:
+        transcribe_call(db, call)
     report = analyze_call(db, call)
     if resend_email:
         email_report(db, call, report)
     db.refresh(call)
     return call
+
+
+@router.get("/calls/{call_id}/audio")
+def call_audio(call_id: int, db: Session = Depends(get_db)):
+    """Stream the Twilio recording to the dashboard (Twilio media needs account auth)."""
+    import httpx
+    from fastapi.responses import Response
+
+    from app.config import get_settings
+
+    s = get_settings()
+    call = db.get(CallSession, call_id)
+    if not call or not call.recording_url:
+        raise HTTPException(404, "Pas d'enregistrement")
+    if call.recording_url.startswith("local:"):  # uploaded by the garage's own PBX (Option A)
+        from pathlib import Path
+
+        from fastapi.responses import FileResponse
+
+        path = Path(call.recording_url.removeprefix("local:"))
+        if not path.is_file():
+            raise HTTPException(404, "Fichier d'enregistrement introuvable")
+        return FileResponse(path, media_type="audio/wav")
+    base = call.recording_url.removesuffix(".mp3").removesuffix(".wav")
+    r = httpx.get(f"{base}.mp3", params={"RequestedChannels": 2} if call.recording_channels == 2 else None,
+                  auth=(s.TWILIO_ACCOUNT_SID, s.TWILIO_AUTH_TOKEN), timeout=60, follow_redirects=True)
+    if r.status_code != 200:
+        raise HTTPException(502, f"Twilio a répondu {r.status_code}")
+    return Response(content=r.content, media_type="audio/mpeg")
 
 
 # ------------------------------------------------------------------ leads
@@ -126,10 +162,11 @@ def update_contact(item_id: int, payload: schemas.StatusPatch, db: Session = Dep
 
 # ------------------------------------------------------------------ orders
 @router.get("/orders", response_model=list[schemas.OrderOut])
-def list_orders(db: Session = Depends(get_db)):
-    return db.scalars(
-        select(Order).options(selectinload(Order.items)).order_by(Order.created_at.desc()).limit(300)
-    ).all()
+def list_orders(site: str | None = None, db: Session = Depends(get_db)):
+    stmt = select(Order).options(selectinload(Order.items)).order_by(Order.created_at.desc())
+    if site:
+        stmt = stmt.where(Order.site == site)
+    return db.scalars(stmt.limit(300)).all()
 
 
 @router.patch("/orders/{order_id}", response_model=schemas.OrderOut)
@@ -180,3 +217,14 @@ def patch_product(product_id: int, payload: schemas.ProductPatch, db: Session = 
     db.commit()
     db.refresh(p)
     return p
+
+
+@router.get("/assistant/knowledge")
+def assistant_knowledge(q: str, db: Session = Depends(get_db)):
+    """Test the assistant's knowledge search: the facts it would receive for this message, best first."""
+    from app.services import rag
+
+    hits = rag.search(db, q)
+    return [{"rank": n, "id": h.card.id, "type": h.card.kind, "title": h.card.title, "relevance": round(h.score, 3),
+             "keyword_rank": h.lexical or None, "semantic_rank": h.semantic or None, "text": h.card.text}
+            for n, h in enumerate(hits, 1)]
