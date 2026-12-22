@@ -198,6 +198,7 @@ class DiagnosticRequest(Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
     city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="new")  # new | contacted | booked | closed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
