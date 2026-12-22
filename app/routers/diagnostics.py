@@ -7,7 +7,9 @@ from app import schemas
 from app.database import get_db
 from app.models import DiagnosticRequest, FaultCode, Product, Symptom, VehicleModel
 from app.services.diagnostic_engine import CATEGORIES_BY_VERDICT, evaluate
+from app.services import crm
 from app.services.lead_alerts import alert_manager
+from app.sites import current_site, site_name
 from app.utils import make_reference
 
 router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
@@ -32,7 +34,8 @@ def _with_products(db: Session, d: DiagnosticRequest) -> schemas.DiagnosticOut:
 
 
 @router.post("", response_model=schemas.DiagnosticOut, status_code=201)
-def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
+                   site: str = Depends(current_site)):
     model = db.get(VehicleModel, payload.vehicle_model_id) if payload.vehicle_model_id else None
     if payload.vehicle_model_id and not model:
         raise HTTPException(404, "Modèle introuvable")
@@ -46,6 +49,7 @@ def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTa
 
     d = DiagnosticRequest(
         reference=make_reference("DIAG"),
+        site=site,
         vehicle_model_id=model.id if model else None,
         vehicle_year=payload.vehicle_year,
         mileage_km=payload.mileage_km,
@@ -64,6 +68,14 @@ def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTa
         notes=payload.notes,
     )
     db.add(d)
+    db.flush()
+    if d.phone or d.email:  # one-page form: the contact details come with the diagnostic
+        vehicle = f"{model.brand.name} {model.name} {d.vehicle_year or ''}".strip() if model else ""
+        lead = crm.upsert_lead(db, name=d.customer_name or "", email=d.email or "", phone=d.phone or "", city=d.city or "",
+                               vehicle=vehicle, source="site_diagnostic", value=float(d.estimate_max or 0), commit=False, site=site)
+        crm.add_event(db, lead, "diagnostic", f"Demande de diagnostic : score {d.health_score}/100",
+                      f"Estimation {int(d.estimate_min)} – {int(d.estimate_max)} €." + (f" Autre : {d.notes}" if d.notes else ""),
+                      "diagnostic", d.id)
     db.commit()
     db.refresh(d)
     if d.phone or d.email:
@@ -73,6 +85,7 @@ def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTa
 
 def _alert_fields(d: DiagnosticRequest, model: VehicleModel | None) -> dict:
     return {
+        "Site": site_name(d.site),
         "Référence": d.reference,
         "Nom": d.customer_name,
         "Téléphone": d.phone,
@@ -97,15 +110,20 @@ def get_diagnostic(reference: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{reference}/contact", response_model=schemas.DiagnosticOut)
-def attach_contact(reference: str, payload: schemas.DiagnosticContactIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def attach_contact(reference: str, payload: schemas.DiagnosticContactIn, background_tasks: BackgroundTasks,
+                   db: Session = Depends(get_db)):
     """The visitor saw the result and asks to be called back / book the free workshop diagnostic."""
     d = db.scalar(select(DiagnosticRequest).where(DiagnosticRequest.reference == reference))
     if not d:
         raise HTTPException(404, "Diagnostic introuvable")
     d.customer_name, d.email, d.phone, d.city = payload.customer_name, payload.email, payload.phone, payload.city
     d.status = "new"
+    vehicle = f"{d.vehicle_model.brand.name} {d.vehicle_model.name} {d.vehicle_year or ''}".strip() if d.vehicle_model else ""
+    lead = crm.upsert_lead(db, name=payload.customer_name, email=payload.email, phone=payload.phone, city=payload.city or "",
+                           vehicle=vehicle, source="site_diagnostic", value=float(d.estimate_max or 0), commit=False, site=d.site)
+    crm.add_event(db, lead, "diagnostic", f"Pré-diagnostic en ligne : score {d.health_score}/100",
+                  f"Estimation {int(d.estimate_min)} – {int(d.estimate_max)} €. Rappel demandé.", "diagnostic", d.id)
     db.commit()
     db.refresh(d)
-    model = db.get(VehicleModel, d.vehicle_model_id) if d.vehicle_model_id else None
-    background_tasks.add_task(alert_manager, f"Demande de rappel – diagnostic {d.reference}", _alert_fields(d, model))
+    background_tasks.add_task(alert_manager, f"Demande de rappel – diagnostic {d.reference}", _alert_fields(d, d.vehicle_model))
     return _with_products(db, d)
