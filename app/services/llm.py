@@ -33,6 +33,51 @@ def _normalize(messages: list[dict]) -> list[dict]:
     return out
 
 
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def _gemini(system: str, msgs: list[dict], kind: str, max_tokens: int) -> str:
+    """Google Gemini (native API, free tier). Busy (429/503), retired (404) or slow models are skipped:
+    the next model of GEMINI_FALLBACK_MODELS is tried. A live chat gets one quick try only."""
+    import time
+
+    import httpx
+
+    first = settings.GEMINI_CHAT_MODEL if kind == "chat" else settings.GEMINI_ANALYSIS_MODEL
+    models = list(dict.fromkeys([first, *[m.strip() for m in settings.GEMINI_FALLBACK_MODELS.split(",") if m.strip()]]))
+    rounds, timeout = (1, 12.0) if kind == "chat" else (3, 90.0)
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                     for m in msgs],
+        # recent Gemini models "think" before answering and that counts in the output budget
+        "generationConfig": {"maxOutputTokens": max_tokens + 4096, "temperature": 0.3},
+    }
+    errors = []
+    for attempt in range(rounds):
+        for model in models:
+            try:
+                r = httpx.post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": settings.GEMINI_API_KEY},
+                               json=body, timeout=timeout)
+            except httpx.HTTPError as exc:
+                errors.append(f"{model}: {type(exc).__name__}")
+                continue
+            if r.status_code == 200:
+                parts = ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                if text:
+                    return text
+                errors.append(f"{model}: empty answer")
+                continue
+            msg = (r.json().get("error", {}).get("message", "") if "json" in r.headers.get("content-type", "") else r.text)
+            errors.append(f"{model}: HTTP {r.status_code} {msg[:80]}")
+            if r.status_code in (400, 401, 403) and "API key" in msg:
+                raise LLMError(f"Clé Gemini refusée : {msg[:200]}")
+        if attempt + 1 < rounds:
+            time.sleep(20 * (attempt + 1))  # Google "high demand" spikes are usually short
+    raise LLMError("Gemini indisponible : " + " | ".join(errors[-4:]))
+
+
 class LLM:
     def __init__(self) -> None:
         self.provider = settings.LLM_PROVIDER.lower()
@@ -46,6 +91,10 @@ class LLM:
                 import anthropic
 
                 self._anthropic = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY, timeout=12.0)
+        elif self.provider == "gemini":
+            if not settings.GEMINI_API_KEY:
+                log.warning("GEMINI_API_KEY missing -> falling back to mock LLM")
+                self.provider = "mock"
         elif self.provider == "openai":
             if not settings.OPENAI_API_KEY:
                 log.warning("OPENAI_API_KEY missing -> falling back to mock LLM")
@@ -65,9 +114,12 @@ class LLM:
             if self.provider == "anthropic":
                 model = settings.ANTHROPIC_CHAT_MODEL if kind == "chat" else settings.ANTHROPIC_ANALYSIS_MODEL
                 resp = self._anthropic.messages.create(
-                    model=model, max_tokens=max_tokens, system=system, messages=msgs
+                    model=model, max_tokens=max_tokens, system=system, messages=msgs,
+                    timeout=12.0 if kind == "chat" else 90.0,  # a full call report takes longer than a chat reply
                 )
                 return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+            if self.provider == "gemini":
+                return _gemini(system, msgs, kind, max_tokens)
             if self.provider == "openai":
                 model = settings.OPENAI_CHAT_MODEL if kind == "chat" else settings.OPENAI_ANALYSIS_MODEL
                 resp = self._openai.chat.completions.create(
