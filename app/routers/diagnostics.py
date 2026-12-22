@@ -61,6 +61,7 @@ def run_diagnostic(payload: schemas.DiagnosticIn, background_tasks: BackgroundTa
         email=payload.email,
         phone=payload.phone,
         city=payload.city,
+        notes=payload.notes,
     )
     db.add(d)
     db.commit()
@@ -81,6 +82,7 @@ def _alert_fields(d: DiagnosticRequest, model: VehicleModel | None) -> dict:
         "Année": d.vehicle_year,
         "Kilométrage": d.mileage_km,
         "Codes défaut": ", ".join(d.fault_codes or []),
+        "Autre symptôme": d.notes,
         "Verdict": d.verdict,
         "Estimation": f"{d.estimate_min} – {d.estimate_max} €" if d.estimate_min is not None else "",
     }
