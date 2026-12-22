@@ -201,6 +201,8 @@ Ces codes **ne signifient pas forcément** qu'il faut une batterie neuve : une r
 
 def seed() -> None:
     Base.metadata.create_all(bind=engine)
+    from app import migrations
+    migrations.upgrade(engine)
     db = SessionLocal()
     try:
         # admin
