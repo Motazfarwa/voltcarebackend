@@ -203,6 +203,7 @@ class DiagnosticIn(BaseModel):
     customer_name: str | None = None
     email: EmailStr | None = None
     phone: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
     city: str | None = None
 
 
