@@ -170,6 +170,7 @@ class OrderItemOut(ORM):
 
 
 class OrderOut(ORM):
+    site: str = "voltcare"
     id: int
     reference: str
     customer_name: str
@@ -203,11 +204,12 @@ class DiagnosticIn(BaseModel):
     customer_name: str | None = None
     email: EmailStr | None = None
     phone: str | None = None
-    notes: str | None = Field(default=None, max_length=1000)
     city: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
 
 
 class DiagnosticOut(ORM):
+    site: str = "voltcare"
     id: int
     reference: str
     vehicle_model_id: int | None
@@ -251,6 +253,7 @@ class ContactIn(BaseModel):
 
 
 class ContactOut(ORM):
+    site: str = "voltcare"
     id: int
     name: str
     email: str
@@ -269,6 +272,7 @@ class CallMessageOut(ORM):
     id: int
     role: str
     content: str
+    offset_seconds: float | None = None
     created_at: datetime
 
 
@@ -284,6 +288,12 @@ class CallReportOut(ORM):
     vehicle: str
     symptoms: list[str]
     action_items: list[str]
+    outcome: str = ""
+    commitments: list[str] = []
+    employee_score: int | None = None
+    employee_strengths: list[str] = []
+    employee_improvements: list[str] = []
+    alerts: list[str] = []
     email_sent: bool
     email_sent_at: datetime | None
     email_error: str | None
@@ -291,12 +301,16 @@ class CallReportOut(ORM):
 
 
 class CallListOut(ORM):
+    site: str = "voltcare"
     id: int
     call_sid: str
     channel: str
     from_number: str
     status: str
     turns: int
+    answered: bool = False
+    employee_number: str = ""
+    transcript_status: str = "none"
     started_at: datetime
     ended_at: datetime | None
     duration_seconds: int | None
@@ -306,6 +320,7 @@ class CallListOut(ORM):
 class CallDetailOut(CallListOut):
     to_number: str
     recording_url: str | None
+    transcript_error: str | None = None
     messages: list[CallMessageOut]
 
 
@@ -330,6 +345,8 @@ class DashboardStats(BaseModel):
     reports_emailed: int
     avg_lead_score: float
     hot_leads: int
+    missed_calls: int = 0
+    avg_employee_score: float | None = None
     diagnostics_total: int
     contacts_new: int
     orders_total: int
