@@ -24,7 +24,8 @@ def catalog_stats(db: Session = Depends(get_db)):
 def list_brands(q: str | None = None, db: Session = Depends(get_db)):
     stmt = (
         select(Brand, func.count(VehicleModel.id))
-        .outerjoin(VehicleModel)
+        .outerjoin(VehicleModel, (VehicleModel.brand_id == Brand.id) & VehicleModel.is_active)
+        .where(Brand.is_active)
         .group_by(Brand.id)
         .order_by(Brand.name)
     )
@@ -38,10 +39,10 @@ def list_brands(q: str | None = None, db: Session = Depends(get_db)):
 
 @router.get("/brands/{slug}/models", response_model=list[schemas.VehicleModelOut])
 def brand_models(slug: str, powertrain: str | None = None, db: Session = Depends(get_db)):
-    brand = db.scalar(select(Brand).where(Brand.slug == slug))
+    brand = db.scalar(select(Brand).where(Brand.slug == slug, Brand.is_active))
     if not brand:
         raise HTTPException(404, "Marque introuvable")
-    stmt = select(VehicleModel).where(VehicleModel.brand_id == brand.id)
+    stmt = select(VehicleModel).where(VehicleModel.brand_id == brand.id, VehicleModel.is_active)
     if powertrain:
         stmt = stmt.where(VehicleModel.powertrain == powertrain.upper())
     return db.scalars(stmt.order_by(VehicleModel.name, VehicleModel.year_start)).all()
@@ -53,7 +54,7 @@ def search_models(q: str = Query(min_length=1), db: Session = Depends(get_db)):
         select(VehicleModel)
         .join(Brand)
         .options(selectinload(VehicleModel.brand))
-        .where(or_(VehicleModel.name.ilike(f"%{q}%"), Brand.name.ilike(f"%{q}%")))
+        .where(or_(VehicleModel.name.ilike(f"%{q}%"), Brand.name.ilike(f"%{q}%")), VehicleModel.is_active, Brand.is_active)
         .limit(20)
     )
     return db.scalars(stmt).all()
