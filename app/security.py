@@ -1,8 +1,10 @@
+import hmac
+import re
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -54,3 +56,30 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if not user.is_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Accès réservé aux administrateurs")
     return user
+
+
+# The offline invoicing program authenticates with X-Sync-Key instead of a login, and only for what it syncs.
+_SYNC_SCOPE = (
+    ("GET", re.compile(r"^/api/admin/(leads|documents)(/\d+)?$")),
+    ("POST", re.compile(r"^/api/admin/(leads|documents|documents/\d+/pay)$")),
+    ("PATCH", re.compile(r"^/api/admin/leads/\d+$")),
+    ("GET", re.compile(r"^/api/admin/settings$")),
+)
+
+
+def require_admin_or_sync(
+    request: Request,
+    x_sync_key: str | None = Header(None),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> User:
+    key = get_settings().FACTURATION_SYNC_KEY
+    if x_sync_key:
+        allowed = any(request.method == m and rx.match(request.url.path) for m, rx in _SYNC_SCOPE)
+        if not key or not hmac.compare_digest(x_sync_key.encode(), key.encode()) or not allowed:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Clé de synchronisation refusée")
+        admin = db.query(User).filter(User.is_admin.is_(True)).order_by(User.id).first()
+        if not admin:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Aucun administrateur")
+        return admin
+    return require_admin(get_current_user(creds, db))
