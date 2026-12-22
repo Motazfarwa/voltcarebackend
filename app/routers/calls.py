@@ -16,6 +16,7 @@ from app.models import CallSession
 from app.routers.voice import _finish
 from app.services import call_agent
 from app.services.call_analyzer import process_finished_call
+from app.sites import current_site
 
 router = APIRouter(prefix="/api/calls/web", tags=["AI assistant (web)"])
 
@@ -28,12 +29,12 @@ def _open_call(db: Session, sid: str) -> CallSession:
 
 
 @router.post("/start", response_model=schemas.WebCallReply)
-def start(payload: schemas.WebCallStartIn | None = None, db: Session = Depends(get_db)):
-    call = CallSession(call_sid=f"WEB-{secrets.token_urlsafe(12)}", channel="web", from_number="web")
+def start(payload: schemas.WebCallStartIn | None = None, db: Session = Depends(get_db), site: str = Depends(current_site)):
+    call = CallSession(call_sid=f"WEB-{secrets.token_urlsafe(12)}", channel="web", from_number="web", site=site)
     db.add(call)
     db.commit()
     db.refresh(call)
-    greeting = call_agent.greeting()
+    greeting = call_agent.greeting(call.site)
     call_agent.save_message(db, call, "agent", greeting)
     return schemas.WebCallReply(call_id=call.id, call_sid=call.call_sid, reply=greeting)
 
@@ -46,7 +47,7 @@ def message(sid: str, payload: schemas.WebCallMessageIn, background: BackgroundT
     turn = call_agent.next_turn(db, call, payload.message)
     ended = turn.action in ("end", "transfer")
     if ended:
-        _finish(db, call)
+        _finish(db, call, "completed")
         background.add_task(process_finished_call, call.id)
     return schemas.WebCallReply(call_id=call.id, call_sid=call.call_sid, reply=turn.reply, ended=ended)
 
@@ -55,5 +56,5 @@ def message(sid: str, payload: schemas.WebCallMessageIn, background: BackgroundT
 def end(sid: str, background: BackgroundTasks, db: Session = Depends(get_db)):
     call = _open_call(db, sid)
     if not call.ended_at:
-        _finish(db, call)
+        _finish(db, call, "completed")
         background.add_task(process_finished_call, call.id)
