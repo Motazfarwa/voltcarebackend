@@ -220,6 +220,7 @@ class ContactRequest(Base):
     name: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(255))
     phone: Mapped[str] = mapped_column(String(50))
+    postal_code: Mapped[str | None] = mapped_column(String(20), default="", nullable=True)
     city: Mapped[str] = mapped_column(String(120), default="")
     request_type: Mapped[str] = mapped_column(String(50), default="diagnostic")
     vehicle: Mapped[str] = mapped_column(String(255), default="")
