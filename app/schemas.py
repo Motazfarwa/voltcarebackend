@@ -245,6 +245,7 @@ class ContactIn(BaseModel):
     name: str = Field(min_length=2)
     email: EmailStr
     phone: str = Field(min_length=6)
+    postal_code: str = Field(default="", max_length=20)
     city: str = ""
     request_type: str = "diagnostic"
     vehicle: str = ""
