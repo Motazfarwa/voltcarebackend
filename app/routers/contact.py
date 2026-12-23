@@ -16,7 +16,7 @@ def create_contact(payload: schemas.ContactIn, background_tasks: BackgroundTasks
                    site: str = Depends(current_site)):
     c = ContactRequest(**payload.model_dump(), site=site)
     db.add(c)
-    lead = crm.upsert_lead(db, name=payload.name, email=payload.email, phone=payload.phone, city=payload.city,
+    lead = crm.upsert_lead(db, name=payload.name, email=payload.email, phone=payload.phone, city=" ".join(x for x in (payload.postal_code, payload.city) if x),
                            vehicle=payload.vehicle, source="contact", commit=False, site=site)
     crm.add_event(lead=lead, db=db, kind="email_in", title=f"Formulaire de contact : {payload.request_type}",
                   detail=payload.message + (" — souhaite être rappelé" if payload.wants_callback else ""))
@@ -31,6 +31,7 @@ def create_contact(payload: schemas.ContactIn, background_tasks: BackgroundTasks
         "Nom": payload.name,
         "Téléphone": payload.phone,
         "E-mail": payload.email,
+        "Code postal": payload.postal_code,
         "Ville": payload.city,
         "Type de demande": payload.request_type,
         "Véhicule": payload.vehicle,
